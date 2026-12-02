@@ -16,8 +16,10 @@ FaceDetector::~FaceDetector() {
 }
 
 bool FaceDetector::init(const std::string& modelPath, int cameraIndex,
-                        const cv::Size& inputSize) {
+                        const cv::Size& inputSize, const cv::Rect& roi) {
     release();
+
+    roi_ = roi;
 
     if (!yunet_.init(modelPath, inputSize))
         return false;
@@ -27,6 +29,8 @@ bool FaceDetector::init(const std::string& modelPath, int cameraIndex,
         if (camera_.isOpened()) {
             // Keep the capture in the coordinate space the calibration was
             // made in (dp_calib uses Camera::width/height).
+            if (Camera::width >= 1920 || Camera::height >= 1080)
+                camera_.set(cv::CAP_PROP_FOURCC, cv::VideoWriter::fourcc('M', 'J', 'P', 'G'));
             camera_.set(cv::CAP_PROP_FRAME_WIDTH, Camera::width);
             camera_.set(cv::CAP_PROP_FRAME_HEIGHT, Camera::height);
             LOGI("face detector: camera %d opened (%dx%d requested)",
@@ -38,6 +42,7 @@ bool FaceDetector::init(const std::string& modelPath, int cameraIndex,
     }
 
     frameSizeChecked_ = false;
+    roiWarned_ = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         running_ = true;
@@ -124,7 +129,36 @@ void FaceDetector::detectionLoop() {
                      frame.rows);
         }
 
-        const std::vector<Detection> detections = yunet_.detect(frame);
+        // Only the configured region is fed to YuNet; an empty rect means the
+        // whole frame. The rect is clamped in case the camera resolution
+        // differs from what the caller assumed.
+        cv::Rect roi = roi_;
+        if (roi.width <= 0 || roi.height <= 0)
+            roi = cv::Rect(0, 0, frame.cols, frame.rows);
+        roi &= cv::Rect(0, 0, frame.cols, frame.rows);
+        if (roi.width <= 0 || roi.height <= 0) {
+            if (!roiWarned_) {
+                roiWarned_ = true;
+                LOGW("face detector: roi (%d,%d,%dx%d) does not intersect the "
+                     "camera frame %dx%d, using the whole frame",
+                     roi_.x, roi_.y, roi_.width, roi_.height, frame.cols,
+                     frame.rows);
+            }
+            roi = cv::Rect(0, 0, frame.cols, frame.rows);
+        }
+
+        std::vector<Detection> detections =
+            yunet_.detect(frame(roi).clone());
+        // YuNet works in crop coordinates; report in full-frame coordinates.
+        for (Detection& d : detections) {
+            d.box.x += roi.x;
+            d.box.y += roi.y;
+            for (cv::Point2f& landmark : d.landmarks) {
+                landmark.x += roi.x;
+                landmark.y += roi.y;
+            }
+        }
+
         // Camera backends may reuse their frame buffer, so keep a private copy.
         const cv::Mat snapshot = frame.clone();
         {

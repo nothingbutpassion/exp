@@ -1,4 +1,4 @@
-// autofocus_utils.h
+// af_utils.h
 //
 // C++ counterpart of the AfUtils helper class from autofocus.py. Every static
 // method mirrors its Python original one-to-one: same defaults, same OpenCV
@@ -19,13 +19,13 @@
 // auto blurry = AfUtils::generatePyramidBlurImages(pattern, 25);
 // double score = AfUtils::laplacianSharpness(blurry.back());
 
-#ifndef __AUTOFOCUS_UTILS_H__
-#define __AUTOFOCUS_UTILS_H__
-
-#include <opencv2/core.hpp>
+#ifndef __AF_UTILS_H__
+#define __AF_UTILS_H__
 
 #include <string>
 #include <vector>
+
+#include <opencv2/core.hpp>
 
 class AfUtils {
 public:
@@ -70,4 +70,4 @@ public:
     static double tenengradSharpness(const cv::Mat& image);
 };
 
-#endif // __AUTOFOCUS_UTILS_H__
+#endif // __AF_UTILS_H__

@@ -1,88 +1,246 @@
 // af_emulator.cpp
 //
-// Command-line entry point for the dual-projector autofocus emulator. Parses
-// the options, loads or generates the test pattern and hands it to
-// AfEmulator (see autofocus_emulator.h).
-//
-// Usage:
-//   af_emulator [options]
-//     --pattern <path>   test pattern image (default: generated grid pattern)
-//     --camera <index>   capture device (default: 1; negative = emulated)
-//     --no-preview       don't open the camera preview window
-//     -h, --help         show this help
+// AfEmulator implementation. See af_emulator.h for an overview of the
+// emulation; the Python prototype in autofocus.py remains the reference.
 
-#include "autofocus_emulator.h"
-#include "autofocus_utils.h"
-#include "log.h"
-
+#include <algorithm>
+#include <chrono>
 #include <cstdio>
-#include <string>
+#include <thread>
+#include <vector>
+
+#include <opencv2/highgui.hpp>
+#include <opencv2/imgproc.hpp>
+
+#include "af_emulator.h"
+#include "af_utils.h"
+#include "log.h"
 
 namespace {
 
-const cv::Size kPatternSize(1920, 1080);
-
-enum class ParseResult { Ok, ExitSuccess, Error };
-
-void printUsage(const char* program) {
-    std::printf(
-        "Usage: %s [options]\n"
-        "  --pattern <path>  test pattern image (default: generated grid pattern)\n"
-        "  --camera <index>  capture device (default: 1; negative = emulated)\n"
-        "  --no-preview      do not open the camera preview window\n"
-        "  -h, --help        show this help\n",
-        program);
-}
-
-ParseResult parseOptions(int argc, char* argv[], Options& options) {
-    for (int i = 1; i < argc; ++i) {
-        const std::string arg = argv[i];
-        if (arg == "--pattern" && i + 1 < argc) {
-            options.patternPath = argv[++i];
-        } else if (arg == "--camera" && i + 1 < argc) {
-            options.cameraIndex = std::stoi(argv[++i]);
-        } else if (arg == "--no-preview") {
-            options.preview = false;
-        } else if (arg == "-h" || arg == "--help") {
-            printUsage(argv[0]);
-            return ParseResult::ExitSuccess;
-        } else {
-            LOGE("unknown argument: %s", arg.c_str());
-            printUsage(argv[0]);
-            return ParseResult::Error;
-        }
-    }
-    return ParseResult::Ok;
-}
+const int kMinMotorPos = 0;
+const int kMaxMotorPos = 63;
+const int kBestMotorPos = 36;      // true in-focus position of both motors
+const int kCoarseStep = 4;
+const double kSecondsPerMotorStep = 0.01;
+const double kSettleSeconds = 0.1;     // wait after projecting (camera settle)
+const double kFinalHoldSeconds = 3.0;  // hold the best frame for inspection
+const char* kPreviewWindow = "Autofocus camera preview";
 
 } // namespace
 
-int main(int argc, char* argv[]) {
-    Options options;
-    const ParseResult parsed = parseOptions(argc, argv, options);
-    if (parsed == ParseResult::ExitSuccess)
-        return 0;
-    if (parsed == ParseResult::Error)
-        return 1;
+bool AfEmulator::init(const cv::Mat& pattern, const cv::Rect& roi) {
+    roi_ = roi;
+    blackImage_ = cv::Mat::zeros(pattern.size(), CV_8UC3);
 
-    cv::Mat pattern;
-    if (options.patternPath.empty()) {
-        LOGI("no pattern image given, using the generated grid pattern");
-        pattern = AfUtils::gridPattern(kPatternSize.width, kPatternSize.height,
-                                       40, 30, 8);
+    leftImages_ = buildMotorImages(pattern, kBestMotorPos);
+    rightImages_ = buildMotorImages(pattern, kBestMotorPos);
+    if (leftImages_.empty() || rightImages_.empty()) {
+        LOGE("no motor images generated");
+        return false;
+    }
+
+    if (options_.cameraIndex >= 0) {
+        camera_.open(options_.cameraIndex);
+        if (!camera_.isOpened())
+            LOGW("cannot open camera %d, falling back to emulated capture",
+                 options_.cameraIndex);
+        else
+            LOGI("camera %d opened for capture", options_.cameraIndex);
     } else {
-        pattern = AfUtils::imagePattern(options.patternPath, kPatternSize.width,
-                                        kPatternSize.height);
-    }
-    if (pattern.empty()) {
-        LOGE("failed to load pattern: %s", options.patternPath.c_str());
-        return 1;
+        LOGI("no camera requested, using emulated capture");
     }
 
-    const cv::Rect roi = {160, 120, 320, 240};
-    AfEmulator emulator(options);
-    if (!emulator.init(pattern, roi))
-        return 1;
-    emulator.run();
-    return 0;
+    if (!display_.init()) {
+        LOGE("display helper init failed (are the projector monitors connected?)");
+        return false;
+    }
+    display_.show();
+
+    if (options_.preview) {
+        cv::namedWindow(kPreviewWindow, cv::WINDOW_NORMAL);
+        cv::resizeWindow(kPreviewWindow, 960, 540);
+    }
+    return true;
+}
+
+void AfEmulator::run() {
+    for (int projectorId = 1; projectorId <= 2; ++projectorId)
+        adjustProjectorFocus(projectorId);
+
+    // Leave both projectors black, like the Python version does once the
+    // emulation ends.
+    display_.setImages(blackImage_, blackImage_);
+    display_.showImages(kSettleSeconds);
+    if (options_.preview)
+        cv::destroyWindow(kPreviewWindow);
+    LOGI("autofocus emulation finished");
+}
+
+std::vector<cv::Mat> AfEmulator::buildMotorImages(
+    const cv::Mat& pattern, int bestPos) const {
+    const std::vector<cv::Mat> below =
+        AfUtils::generatePyramidBlurImages(pattern, bestPos);
+    std::vector<cv::Mat> images(below.rbegin(), below.rend());
+    images.push_back(pattern);
+    const std::vector<cv::Mat> above =
+        AfUtils::generatePyramidBlurImages(pattern, kMaxMotorPos - bestPos);
+    images.insert(images.end(), above.begin(), above.end());
+    return images;
+}
+
+void AfEmulator::adjustProjectorFocus(int projectorId) {
+    const int optimalPos = kBestMotorPos;
+
+    LOGI("projector %d: starting coarse sweeping...", projectorId);
+    const int coarseStart = kMinMotorPos;
+    const int coarseEnd = kMaxMotorPos + 1;
+    SearchResult result = searchOptimalPos(projectorId, coarseStart, coarseEnd,
+                                           kCoarseStep);
+    LOGI("projector %d: coarse-position=%d, sharpness=%.3f, best-position=%d",
+         projectorId, result.pos, result.score, optimalPos);
+
+    LOGI("projector %d: starting fine sweep...", projectorId);
+    const int fineStart = std::max(kMinMotorPos, result.pos - kCoarseStep);
+    const int fineEnd = std::min(kMaxMotorPos, result.pos + kCoarseStep + 1);
+    result = searchOptimalPos(projectorId, fineStart, fineEnd, 1);
+    LOGI("projector %d: final-position=%d, sharpness=%.3f, best-position=%d",
+         projectorId, result.pos, result.score, optimalPos);
+}
+
+AfEmulator::SearchResult AfEmulator::searchOptimalPos(
+    int projectorId, int begin, int end, int step) {
+    double bestScore = 0.0;
+    int bestPos = 0;
+    std::vector<double> historyScores;
+
+    for (int pos = begin; pos < end; pos += step) {
+        moveMotorTo(projectorId, pos);
+        projectImages(projectorId);
+        cv::Mat frame = grabLatestFrame(projectorId);
+        const cv::Mat image = preprocessFrame(projectorId, frame);
+        const double score = AfUtils::laplacianSharpness(image);
+        showPreview(frame, score);
+        waitUi(0.0);
+        LOGI("projector %d: position=%d, sharpness=%.3f", projectorId, pos,
+             score);
+
+        historyScores.push_back(score);
+        if (score > bestScore) {
+            bestScore = score;
+            bestPos = pos;
+        }
+
+        // If the score dropped over the last two intervals, the peak is
+        // behind us: stop the sweep (same rule as the Python version).
+        const size_t count = historyScores.size();
+        if (count > 2) {
+            const bool rose = historyScores[count - 1] > historyScores[count - 2] ||
+                              historyScores[count - 2] > historyScores[count - 3];
+            if (!rose)
+                break;
+        }
+    }
+
+    if (step == 1) {
+        // Park on the winner and hold the frame for inspection.
+        moveMotorTo(projectorId, bestPos);
+        projectImages(projectorId);
+        cv::Mat frame = grabLatestFrame(projectorId);
+        const cv::Mat image = preprocessFrame(projectorId, frame);
+        const double score = AfUtils::laplacianSharpness(image);
+        showPreview(frame, score);
+        LOGI("projector %d: parked at position=%d, sharpness=%.3f",
+             projectorId, bestPos, score);
+        waitUi(kFinalHoldSeconds);
+    }
+
+    return SearchResult{bestPos, bestScore};
+}
+
+void AfEmulator::moveMotorTo(int projectorId, int motorPos) {
+    // Emulated stepper/servo: travel time proportional to the step count.
+    const int targetPos = std::max(kMinMotorPos, std::min(motorPos, kMaxMotorPos));
+    int& currentPos = (projectorId == 1) ? leftMotorPos_ : rightMotorPos_;
+    const int steps = std::abs(currentPos - targetPos);
+    std::this_thread::sleep_for(
+        std::chrono::duration<double>(steps * kSecondsPerMotorStep));
+    currentPos = targetPos;
+}
+
+int AfEmulator::motorPosition(int projectorId) const {
+    return projectorId == 1 ? leftMotorPos_ : rightMotorPos_;
+}
+
+void AfEmulator::projectImages(int projectorId) {
+    cv::Mat left, right;
+    getProjectionImages(projectorId, left, right);
+    display_.setImages(left, right);
+    display_.showImages(kSettleSeconds);
+}
+
+void AfEmulator::getProjectionImages(int projectorId, cv::Mat& left,
+                                            cv::Mat& right) const {
+    const int pos = motorPosition(projectorId);
+    if (projectorId == 1) {
+        left = leftImages_[static_cast<size_t>(pos)];
+        right = blackImage_;
+    } else {
+        left = blackImage_;
+        right = rightImages_[static_cast<size_t>(pos)];
+    }
+}
+
+cv::Mat AfEmulator::grabLatestFrame(int projectorId) {
+    if (camera_.isOpened()) {
+        // Drop buffered frames so the capture shows the current projection.
+        for (int i = 0; i < 11; ++i)
+            camera_.grab();
+        cv::Mat frame;
+        if (camera_.read(frame) && !frame.empty())
+            return frame;
+        LOGW("camera read failed, falling back to emulated capture");
+    }
+
+    // Emulated capture: the camera sees the active projector's pattern. The
+    // clone matters: the preview draws the score onto the frame.
+    cv::Mat left, right;
+    getProjectionImages(projectorId, left, right);
+    return (projectorId == 1 ? left : right).clone();
+}
+
+cv::Mat AfEmulator::preprocessFrame(int /*projectorId*/, const cv::Mat& image) const {
+    cv::Mat gray;
+    if (image.channels() == 3)
+        cv::cvtColor(image, gray, cv::COLOR_BGR2GRAY);
+    else
+        gray = image;
+    cv::Mat clip = gray(roi_);
+    cv::Mat blurred;
+    cv::GaussianBlur(clip, blurred, cv::Size(3, 3), 0.8);
+    return blurred;
+}
+
+void AfEmulator::showPreview(cv::Mat& frame, double score) {
+    if (roi_.area() > 0)
+        cv::rectangle(frame, roi_, cv::Scalar(0, 255, 0), 1, cv::LINE_AA);
+
+    char text[64];
+    std::snprintf(text, sizeof(text), "Sharpness: %.2f", score);
+    cv::putText(frame, text, cv::Point(10, 30), cv::FONT_HERSHEY_SIMPLEX, 0.8,
+                cv::Scalar(0, 0, 255));
+    if (!options_.preview)
+        return;
+    cv::imshow(kPreviewWindow, frame);
+    cv::waitKey(1);
+}
+
+void AfEmulator::waitUi(double seconds) {
+    if (seconds > 0.0) {
+        // Redraw the current projection and keep the projector windows
+        // responsive while we wait.
+        display_.showImages(seconds);
+    } else if (options_.preview) {
+        cv::waitKey(1);   // pump the preview window
+    }
 }

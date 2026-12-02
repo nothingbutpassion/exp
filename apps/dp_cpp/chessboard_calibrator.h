@@ -12,21 +12,26 @@ public:
     ~ChessboardCalibrator();
 
     // Called before calibrate()
-    const cv::Mat& get_pattern_image();
+    void setHomographyC2S(const cv::Mat& H_c2s_);
+
+    // Called before calibrate()
+    const cv::Mat& getPatternImage();
 
     // Calibrate with left & right projection image
     bool calibrate(const cv::Mat& left_image, const cv::Mat& right_image, const cv::Rect& roi, CalibParameters& out_params);
 
 private:
-    cv::Mat generate_chessboard_image(const cv::Size& image_size, const cv::Size& pattern_size);
-    std::vector<cv::Point2f> get_pattern_corners(const cv::Size& image_size, const cv::Size& pattern_size);
-    std::vector<cv::Point2f> find_chessboard_corners(const cv::Mat& image, const cv::Size& pattern_size);
+    cv::Mat generateChessboardImage(const cv::Size& image_size, const cv::Size& pattern_size);
+    std::vector<cv::Point2f> getPatternCorners(const cv::Size& image_size, const cv::Size& pattern_size);
+    std::vector<cv::Point2f> findChessboardCorners(const cv::Mat& image, const cv::Size& pattern_size);
 
 private:
     cv::Mat pattern_image_;
     std::vector<cv::Point2f> pattern_corners_;
 
-    cv::Mat H_p2s_[2];  // Homography from projector coords to screen (camera image) coords
+    cv::Mat H_c2s_;     // Homography from camera coords to screen coords
+
+    cv::Mat H_p2s_[2];  // Homography from projector coords to screen coords
     cv::Mat H_s2b_[2];  // Homography from screen coords to video buffer coords
     cv::Mat H_p2b_[2];  // Homography from projector coords to video buffer coords
                         // H_p2b_[i] =  H_p2s_[i] * H_s2b_[i]  

@@ -6,7 +6,8 @@
 //
 // Usage:
 // FaceDetector detector;
-// if (!detector.init("models/face_detection_yunet_2023mar.onnx", 0, cv::Size(640, 480)))
+// if (!detector.init("models/face_detection_yunet_2023mar.onnx", 0,
+//                    cv::Size(640, 480), cv::Rect()))
 //     return false;
 // ...
 // const std::vector<Detection> faces = detector.getLatestDetection();
@@ -15,14 +16,14 @@
 #ifndef __FACE_DETECTOR_H__
 #define __FACE_DETECTOR_H__
 
-#include <opencv2/core.hpp>
-#include <opencv2/videoio.hpp>
-
 #include <condition_variable>
 #include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
+
+#include <opencv2/core.hpp>
+#include <opencv2/videoio.hpp>
 
 #include "yunet.h"
 
@@ -35,9 +36,11 @@ public:
     FaceDetector& operator=(const FaceDetector&) = delete;
 
     // Loads the YuNet model, opens the camera (negative index: no camera, the
-    // thread idles) and starts the detection thread. Returns false on error.
+    // thread idles) and starts the detection thread. Only roi of each camera
+    // frame is fed to YuNet; an empty rect means the whole frame. Detections
+    // are still reported in full-frame coordinates. Returns false on error.
     bool init(const std::string& modelPath, int cameraIndex,
-              const cv::Size& inputSize);
+              const cv::Size& inputSize, const cv::Rect& roi);
 
     // Stops the detection thread, then releases the camera and the model.
     // Safe to call more than once and without a successful init().
@@ -55,12 +58,14 @@ private:
 
     YuNet yunet_;
     cv::VideoCapture camera_;
+    cv::Rect roi_;                    // camera pixels fed to YuNet; empty = all
 
     std::thread thread_;
     std::mutex mutex_;
     std::condition_variable wakeup_;
     bool running_ = false;
     bool frameSizeChecked_ = false;   // detection thread only
+    bool roiWarned_ = false;          // detection thread only
 
     // Guarded by mutex_.
     std::vector<Detection> latestDetections_;

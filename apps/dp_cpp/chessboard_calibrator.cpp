@@ -29,8 +29,9 @@ void dumpMat(const char* prefix, const Mat& m) {
 
 
 ChessboardCalibrator::ChessboardCalibrator() {
-    pattern_image_ = generate_chessboard_image(Size(Projector::width, Projector::height), Size(kPatternWidth, kPatternHeight));
-    pattern_corners_ = get_pattern_corners(Size(Projector::width, Projector::height), Size(kPatternWidth, kPatternHeight));
+    pattern_image_ = generateChessboardImage(Size(Projector::width, Projector::height), Size(kPatternWidth, kPatternHeight));
+    pattern_corners_ = getPatternCorners(Size(Projector::width, Projector::height), Size(kPatternWidth, kPatternHeight));
+    H_c2s_ = Mat::eye(3, 3, CV_64F);
 }
 
 ChessboardCalibrator::~ChessboardCalibrator() {
@@ -45,6 +46,12 @@ ChessboardCalibrator::~ChessboardCalibrator() {
     }
 }
 
+void ChessboardCalibrator::setHomographyC2S(const Mat& H_c2s) {
+    if (!H_c2s.empty()) {
+        H_c2s.copyTo(H_c2s_);
+    }
+}
+
 bool ChessboardCalibrator::calibrate(const Mat& left_image, const Mat& right_image, const Rect& roi, CalibParameters& params) {
     const char* names[] = {"left projector", "right projector"};
     Mat images[2];
@@ -55,7 +62,7 @@ bool ChessboardCalibrator::calibrate(const Mat& left_image, const Mat& right_ima
     };
     for (int i = 0; i < 2; i++) {
          LOGI("%s: find corners ...", names[i]);
-        vector<Point2f> corners = find_chessboard_corners(images[i], Size(kPatternWidth-1, kPatternHeight-1));
+        vector<Point2f> corners = findChessboardCorners(images[i], Size(kPatternWidth-1, kPatternHeight-1));
         if (corners.size() < 4) {
             LOGE("%s: find corners faild, count=%llu", names[i], corners.size());
             return false;
@@ -77,19 +84,20 @@ bool ChessboardCalibrator::calibrate(const Mat& left_image, const Mat& right_ima
             src[k] = pattern_corners_[indices[k]];
             dst[k] = corners[indices[k]];
         }
-        Mat H = findHomography(src, dst);
-        if (H.empty()) {
+        Mat H_p2c = findHomography(src, dst);
+        if (H_p2c.empty()) {
             LOGE("%s: find homography matrix failed", names[i]);
             return false;
         }
-        H.copyTo(H_p2s_[i]);
-        perspectiveTransform(pattern_region, screen_quads_[i], H);
+        Mat H_p2s = H_c2s_ * H_p2c;
+        H_p2s.copyTo(H_p2s_[i]);
+        perspectiveTransform(pattern_region, screen_quads_[i], H_p2s_[i]);
         LOGI("%s: find homography matrix ok", names[i]);
     }
     vector<Point2f> screen_rects[2];
     dp::rectify_screen_region(screen_quads_, screen_rects);
     dp::compute_display_region(screen_rects, screen_rois_);
-    dp::screen_buffer_homographies(screen_rois_, H_s2b_);
+    dp::compute_homography_s2b(screen_rois_, H_s2b_);
     H_p2b_[0] = H_s2b_[0] * H_p2s_[0];
     H_p2b_[1] = H_s2b_[1] * H_p2s_[1];
 
@@ -100,16 +108,6 @@ bool ChessboardCalibrator::calibrate(const Mat& left_image, const Mat& right_ima
     dumpMat("H_s2b[1]", H_s2b_[1]);
     dumpMat("H_p2b[0]", H_p2b_[0]);
     dumpMat("H_p2b[1]", H_p2b_[1]);
-    // for (int i=0; i < 2; i++) {
-    //     for (int j=0; j < 4; j++) {
-    //         auto p = screen_quads_[i][j];
-    //         circle(images[i], Point(int(p.x), int(p.y)), 3, Scalar(255, 0, 0), 2);
-    //         p = screen_rects[i][j];
-    //         circle(images[i], Point(int(p.x), int(p.y)), 3, Scalar(0, 255, 0), 2);
-    //         p = screen_rois_[i][j];
-    //         circle(images[i], Point(int(p.x), int(p.y)), 3, Scalar(0, 0, 255), 2);
-    //     }
-    // }
 
     // Update calib params
     params = CalibParameters();
@@ -117,6 +115,7 @@ bool ChessboardCalibrator::calibrate(const Mat& left_image, const Mat& right_ima
     params.overlap = dp::compute_buffer_overlap(screen_rois_);
     for (int i = 0; i < 2; i++) {
         H_p2b_[i].copyTo(params.h_p2b[i]);
+        params.q_screen[i] = screen_quads_[i];
 
         // NOTES: screen roi may be clipped, so restor it
         auto p1 = screen_rois_[i][0], p3 = screen_rois_[i][2];
@@ -132,14 +131,15 @@ bool ChessboardCalibrator::calibrate(const Mat& left_image, const Mat& right_ima
             p3.x = p1.x + s*Projector::width;
         params.r_screen[i] = {int(p1.x), int(p1.y), int(p3.x - p1.x), int(p3.y- p1.y)};
     }
+    
     return true;
 }
 
-const Mat& ChessboardCalibrator::get_pattern_image() {
+const Mat& ChessboardCalibrator::getPatternImage() {
     return pattern_image_;
 }
 
-Mat ChessboardCalibrator::generate_chessboard_image(const Size& image_size, const Size& pattern_size) {
+Mat ChessboardCalibrator::generateChessboardImage(const Size& image_size, const Size& pattern_size) {
     Mat chessboard = Mat::zeros(image_size, CV_8UC3);
     auto cell_w = image_size.width/pattern_size.width;
     auto cell_h = image_size.height/pattern_size.height;
@@ -152,7 +152,7 @@ Mat ChessboardCalibrator::generate_chessboard_image(const Size& image_size, cons
     return chessboard;
 }
 
-vector<Point2f> ChessboardCalibrator::get_pattern_corners(const Size& image_size, const Size& pattern_size) {
+vector<Point2f> ChessboardCalibrator::getPatternCorners(const Size& image_size, const Size& pattern_size) {
     auto cell_w = image_size.width/pattern_size.width;
     auto cell_h = image_size.height/pattern_size.height;
     vector<Point2f> corners;
@@ -163,7 +163,7 @@ vector<Point2f> ChessboardCalibrator::get_pattern_corners(const Size& image_size
 }
 
 
-vector<Point2f> ChessboardCalibrator::find_chessboard_corners(const Mat& image, const Size& pattern_size) {
+vector<Point2f> ChessboardCalibrator::findChessboardCorners(const Mat& image, const Size& pattern_size) {
     Mat gray;
     if (image.channels() > 1)
         cvtColor(image, gray, COLOR_BGR2GRAY);
@@ -174,7 +174,7 @@ vector<Point2f> ChessboardCalibrator::find_chessboard_corners(const Mat& image, 
     // NOTES:
     // CALIB_CB_NORMALIZE_IMAGE - Use adaptive thresholding to convert image to black/white
     // CALIB_CB_EXHAUSTIVE - Run an exhaustive search to improve detection rate.
-    // CALIB_CB_ACCURACY Up sample input image to improve sub-pixel accuracy due to aliasing effects
+    // CALIB_CB_ACCURACY - Upsample input image to improve sub-pixel accuracy due to aliasing effects
     // int flags = CALIB_CB_NORMALIZE_IMAGE | CALIB_CB_EXHAUSTIVE | CALIB_CB_ACCURACY;
     vector<Point2f> corners;
     bool found = findChessboardCornersSB(gray, pattern_size, corners);

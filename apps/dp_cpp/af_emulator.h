@@ -1,4 +1,4 @@
-// autofocus_emulator.h
+// af_emulator.h
 //
 // AfEmulator: C++ port of the dual-projector autofocus emulation from
 // autofocus.py (MainWindow::emulate_autofocus). The left/right projector
@@ -28,14 +28,14 @@
 //     return 1;
 // emulator.run();
 
-#ifndef __AUTOFOCUS_EMULATOR_H__
-#define __AUTOFOCUS_EMULATOR_H__
-
-#include <opencv2/core.hpp>
-#include <opencv2/videoio.hpp>
+#ifndef __AF_EMULATOR_H__
+#define __AF_EMULATOR_H__
 
 #include <string>
 #include <vector>
+
+#include <opencv2/core.hpp>
+#include <opencv2/videoio.hpp>
 
 #include "display_helper.h"
 
@@ -88,4 +88,4 @@ private:
     cv::VideoCapture camera_;
 };
 
-#endif // __AUTOFOCUS_EMULATOR_H__
+#endif // __AF_EMULATOR_H__

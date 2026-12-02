@@ -115,7 +115,9 @@ bool DisplayHelper::init() {
             LOGE("glfwCreateWindow failed: monitor=%d", i);
             continue;
         }
-        windows_.push_back(win);  
+        // glfwSetInputMode(win, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
+        // glfwSetInputMode(win, GLFW_CURSOR, GLFW_CURSOR_HIDDEN);
+        windows_.push_back(win);
     }
     if (windows_.empty()) {
         LOGE("no GLFW window created");
@@ -160,15 +162,6 @@ void DisplayHelper::hide() {
 }
 
 bool DisplayHelper::initGL() {
-    // Pattern texture
-    glGenTextures(1, &texture_);
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, texture_);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-
     // left & rihgt frame textures
     for (int i=0; i < 2; i++) {
         glGenTextures(1, &image_textures_[i]);
@@ -212,11 +205,6 @@ bool DisplayHelper::initGL() {
 }
 
 void DisplayHelper::releaseGL() {
-    if (texture_) {
-        glDeleteTextures(1, &texture_);
-        texture_ = 0;
-    }
-
     for (int i=0; i < 2; i++) {
         if (image_textures_[i]) {
             glDeleteTextures(1, &image_textures_[i]);
@@ -232,40 +220,6 @@ void DisplayHelper::releaseGL() {
         glDeleteVertexArrays(1, &vao);
     vaos_.clear();
     shader_.release();
-
-}
-
-void DisplayHelper::setPattern(const cv::Mat& image) {
-    if (windows_.size() > 0) {
-        glfwMakeContextCurrent(windows_[0]);
-        glActiveTexture(GL_TEXTURE0);
-        glBindTexture(GL_TEXTURE_2D, texture_);
-        GLenum format = (image.channels() == 4) ? GL_RGBA : (image.channels() == 3) ? GL_RGB : GL_ALPHA;
-        glTexImage2D(GL_TEXTURE_2D, 0, format, image.cols, image.rows, 0, format, GL_UNSIGNED_BYTE, image.data);
-        checkGLError();
-    }
-}
-
-void DisplayHelper::drawPattern(int windowIndex) {
-    for (int i = 0; i < windows_.size(); ++i) {
-        glfwMakeContextCurrent(windows_[i]);
-        glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
-        glClear(GL_COLOR_BUFFER_BIT);
-        if (i == windowIndex) {
-            glActiveTexture(GL_TEXTURE0);
-            glBindTexture(GL_TEXTURE_2D, texture_);
-            shader_.use();
-            glUniform1i(shader_.location("uTexture"), 0);
-            glBindVertexArray(vaos_[i]);
-            glDrawArrays(GL_TRIANGLE_FAN, 0, 4);
-        }
-        glfwSwapBuffers(windows_[i]);
-    }
-}
-
-void DisplayHelper::showPattern(int windowIndex, double timeout) {
-    drawPattern(windowIndex);
-    pollEvents(timeout);
 }
 
 void DisplayHelper::setImages(const cv::Mat& left, const cv::Mat& right) {

@@ -9,7 +9,7 @@ namespace dp {
 void rectify_screen_region(std::vector<cv::Point2f> quads[2], std::vector<cv::Point2f> rects[2]);
 void compute_display_region(std::vector<cv::Point2f> rects[2], std::vector<cv::Point2f> rois[2]);
 int  compute_buffer_overlap(std::vector<cv::Point2f> rois[2]);
-void screen_buffer_homographies(std::vector<cv::Point2f> rois[2], cv::Mat H_s2b[2]);
+void compute_homography_s2b(std::vector<cv::Point2f> rois[2], cv::Mat H_s2b[2]);
 
 };
 
