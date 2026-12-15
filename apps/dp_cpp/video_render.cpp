@@ -1,4 +1,5 @@
 #include <thread>
+#include <fstream>
 #include <glad/glad.h>
 #include <GLFW/glfw3.h>
 #include "video_render.h"
@@ -10,6 +11,7 @@ using namespace std;
 using namespace cv;
 
 namespace {
+
 const char* kVertexShaderSrc =
 R"(#version 330 core
     layout (location = 0) in vec3 aPos;
@@ -21,15 +23,25 @@ R"(#version 330 core
 const char* kFragmentShaderSrc =
 R"(#version 330 core
     out vec4 FragColor;
-    in vec2 TexCoord;
     uniform sampler2D uTexture;
+    uniform sampler3D uTexture3D;
     uniform bool uLeft;
     uniform float uOverlap;
     uniform vec2 uDisplaySize;
     uniform vec2 uVideoOffset;
     uniform vec2 uVideoSize;
     uniform mat3 uH;
+
+    vec4 demura(vec4 color) {
+        vec2 uv = vec2(gl_FragCoord.x/uDisplaySize.x, gl_FragCoord.y/uDisplaySize.y);
+        float r = texture(uTexture3D, vec3(uv, color.r)).r;
+        float g = texture(uTexture3D, vec3(uv, color.g)).g;
+        float b = texture(uTexture3D, vec3(uv, color.b)).b;
+        return vec4(r, g, b, color.a);
+    }
+
     void main() {
+        vec4 fragColor;
         vec3 xyw1 = vec3(gl_FragCoord.x, uDisplaySize.y - gl_FragCoord.y, 1.0);
         vec3 xyw2 = uH * xyw1;
         vec2 xy2 = vec2(xyw2.x/xyw2.z, xyw2.y/xyw2.z);
@@ -40,10 +52,11 @@ R"(#version 330 core
             float alpha = t*t*(3.0 - 2.0*t);
             vec2 xy3 = uLeft ? xy2 : vec2(xy2.x + uDisplaySize.x - uOverlap, xy2.y);
             vec2 uv = vec2((xy3.x - uVideoOffset.x)/uVideoSize.x, (xy3.y - uVideoOffset.y)/uVideoSize.y);
-            FragColor = alpha*texture(uTexture, uv).bgra;
+            fragColor = alpha*texture(uTexture, uv).bgra;
         } else {
-            FragColor = vec4(0.0, 0.0, 0.0, 1.0);
+            fragColor = vec4(0.0, 0.0, 0.0, 1.0);
         }
+        FragColor = demura(fragColor);
     };
 )";
 
@@ -98,6 +111,7 @@ bool VideoRender::init() {
     glfwWindowHint(GLFW_DECORATED, GLFW_FALSE);
     glfwWindowHint(GLFW_AUTO_ICONIFY, GLFW_FALSE);
     glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+
     dumpMonitors();
     int count = 0;
     GLFWmonitor** monitors = glfwGetMonitors(&count);
@@ -132,9 +146,13 @@ bool VideoRender::init() {
             LOGE("glfwCreateWindow failed: monitor=%d", i);
             continue;
         }
-        windows_.push_back(win);  
+
+        // Disable the cursor
+        // glfwSetInputMode(win, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
+        // glfwSetInputMode(win, GLFW_CURSOR, GLFW_CURSOR_HIDDEN);
+        windows_.push_back(win);
     }
-    if (windows_.size() != 2) {
+    if (windows_.size() == 0) {
         LOGE("%llu GLFW window created", windows_.size());
         return false;
     }
@@ -147,8 +165,28 @@ bool VideoRender::init() {
     }
     if (!initGL())
         return false;
+
+    // Set pixel unpack alignment to 1, as we will upload tightly packed textures (e.g. 3-channel RGB).
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+
+    // Initialize a 3D LUT with a linear ramp for testing. The LUT is a 3D texture of size D x H x W, 
+    // where each voxel contains a Vec3f (RGB) value. The values are set to a linear ramp based on the depth index.
+    int D = 256, H = 4,  W = 4;
+    int sz[3] = { D, H, W };
+    cv::Mat lut(3, sz, CV_32FC3, cv::Scalar(0.0, 0.0, 0.0));
+    for (int d = 0; d < D; d++)
+    for (int y = 0; y < H; y++)
+    for (int x = 0; x < W; x++) {
+        Vec3f& p = lut.at<Vec3f>(d, y, x);
+        p = Vec3f(float(d)/(D-1), float(d)/(D-1), float(d)/(D-1));
+    }
+    if (!setTexture3D(0, lut) || !setTexture3D(1, lut)) {
+        LOGE("set initial 3d lut failed");
+        return false;
+    }
     LOGI("display helper is initialized");
     return true;
+    
 }
 
 void VideoRender::release() {
@@ -196,6 +234,19 @@ bool VideoRender::initGL() {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
 
+    // Per-display 3D texture (one per projector); storage is uploaded later.
+    glGenTextures(2, texture_3d_);
+    for (int i = 0; i < 2; i++) {
+        glActiveTexture(i == 0 ? GL_TEXTURE1: GL_TEXTURE2);
+        glBindTexture(GL_TEXTURE_3D, texture_3d_[i]);
+        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    }
+    glBindTexture(GL_TEXTURE_3D, 0);
+
     // Shared VBO
     // Perimeter order (TL, BL, BR, TR): consistent CCW winding for both
     // GL_TRIANGLE_STRIP and GL_TRIANGLE_FAN.
@@ -221,6 +272,7 @@ bool VideoRender::initGL() {
         glBindVertexArray(0);
         vaos_.push_back(vao);
     }
+    checkGLError();
     return true;
 }
 
@@ -229,6 +281,8 @@ void VideoRender::releaseGL() {
         glDeleteTextures(1, &texture_);
         texture_ = 0;
     }
+    glDeleteTextures(2, texture_3d_);
+    texture_3d_[0] = texture_3d_[1] = 0;
     if (vbo_) {
         glDeleteBuffers(1, &vbo_);
         vbo_ = 0;
@@ -261,24 +315,81 @@ void VideoRender::setFrame(const cv::Mat& image) {
     }
 }
 
+bool VideoRender::setTexture3D(int display, const cv::Mat& lut) {
+    if (display < 0 || display > 1) {
+        LOGE("setTexture3D: invalid display index: %d", display);
+        return false;
+    }
+    if (windows_.empty()) {
+        LOGE("setTexture3D: display helper is not initialized");
+        return false;
+    }
+    if (lut.empty() || lut.dims != 3 || lut.type() != CV_32FC3) {
+        LOGE("setTexture3D: lut must be a 3D CV_32FC3 Mat: dims=%d, type=%d", lut.dims, lut.type());
+        return false;
+    }
+    if (!lut.isContinuous()) {
+        LOGE("setTexture3D: lut must be continuous");
+        return false;
+    }
+
+    glfwMakeContextCurrent(windows_[0]);
+    glActiveTexture(display == 0 ? GL_TEXTURE1: GL_TEXTURE2);
+    glBindTexture(GL_TEXTURE_3D, texture_3d_[display]);
+    // OpenCV's fastest-varying dimension is size[2], matching GL's width.
+    glTexImage3D(GL_TEXTURE_3D, 0, GL_RGB32F, lut.size[2], lut.size[1], lut.size[0],
+                0, GL_RGB, GL_FLOAT, lut.data);
+    checkGLError();
+    return true;
+}
+
+bool VideoRender::setTexture3D(int display, const char* path) {
+    if (display < 0 || display > 1) {
+        LOGE("setTexture3D: invalid display index: %d", display);
+        return false;
+    }
+    if (!path || !*path) {
+        LOGE("setTexture3D: empty path");
+        return false;
+    }
+    const size_t expected_bytes = size_t(Demura::lut_depth)*Demura::lut_height*Demura::lut_width*sizeof(float)*3;
+    ifstream file(path, ios::binary | ios::ate);
+    if (!file) {
+        LOGE("setTexture3D: failed to open %s", path);
+        return false;
+    }
+    streamoff bytes = file.tellg();
+    if (bytes != streamoff(expected_bytes)) {
+        LOGE("setTexture3D: %s is %lld bytes, expected %lld for a %dx%dx%d float3 LUT",
+             path, (long long)bytes, (long long)expected_bytes, Demura::lut_depth, Demura::lut_height, Demura::lut_width);
+        return false;
+    }
+    Mat lut;
+    int sizes[3] = { Demura::lut_depth, Demura::lut_height, Demura::lut_width };
+    lut.create(3, sizes, CV_32FC3);
+    file.seekg(0, ios::beg);
+    file.read(reinterpret_cast<char*>(lut.data), bytes);
+    if (file.gcount() != bytes) {
+        LOGE("setTexture3D: short read on %s: %lld of %lld bytes", path, (long long)file.gcount(), (long long)bytes);
+        return false;
+    }
+    LOGI("setTexture3D: loaded %s as a %dx%dx%d LUT", path, Demura::lut_depth, Demura::lut_height, Demura::lut_width);
+    return setTexture3D(display, lut);
+}
+
 void VideoRender::drawFrame() {
-    int indices[2] = {1, 0};
-    for (int i: indices) {
+    for (int i = 0; i < windows_.size(); i++) {
         glfwMakeContextCurrent(windows_[i]);
         glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT);
+
+        shader_.use();
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, texture_);
-        shader_.use();
-        // Set uniforms
-        // uniform sampler2D uTexture;
-        // uniform bool uLeft;
-        // uniform float uOverlap;
-        // uniform vec2 uDisplaySize;
-        // uniform vec2 uVideoSize;
-        // uniform vec2 uVideoOffset;
-        // uniform mat3 uH;
+        glActiveTexture(i == 0 ? GL_TEXTURE1 : GL_TEXTURE2);
+        glBindTexture(GL_TEXTURE_3D, texture_3d_[i]);
         glUniform1i(shader_.location("uTexture"), 0);
+        glUniform1i(shader_.location("uTexture3D"), i == 0 ? 1: 2);
         glUniform1i(shader_.location("uLeft"), i == 0 ? 1 : 0);
         glUniform1f(shader_.location("uOverlap"), float(overlap_));
         glUniform2f(shader_.location("uDisplaySize"), Projector::width, Projector::height);
@@ -304,7 +415,7 @@ void VideoRender::drawFrame() {
         glDrawArrays(GL_TRIANGLE_FAN, 0, 4);  
     }
     glFinish();
-    for (int i: indices) {
+    for (int i = 0; i < windows_.size(); i++) {
         glfwMakeContextCurrent(windows_[i]);
         glfwSwapBuffers(windows_[i]);
         this_thread::sleep_for(chrono::microseconds(16));
@@ -325,3 +436,6 @@ void VideoRender::pollEvents(double timeout) {
         duration = double(getTickCount() - start)/getTickFrequency();
     }
 }
+
+
+

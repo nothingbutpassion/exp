@@ -8,13 +8,15 @@ using namespace cv;
 
 int main(int argc, char* argv[]) {
     if (argc < 3) {
-        LOGE("Usage %s <param-path> <video_path> [fps]", argv[0]);
+        LOGE("Usage %s <param-path> <video_path> [left-demura-lut-path] [right-demura-lut-path] [fps]", argv[0]);
         return -1;
     }
 
     const char* param_path = argv[1];
     const char* video_path = argv[2];
-    int fps = argc > 3 ? stoi(argv[3]) : 30;
+    const char* left_lut = argc > 3 ? argv[3] : nullptr;
+    const char* right_lut = argc > 4 ? argv[4] : nullptr;
+    int fps = argc > 5 ? stoi(argv[5]) : 30;
     if (fps < 1)
         fps = 1;
     const double inv_fps = 1.0/fps;
@@ -28,6 +30,17 @@ int main(int argc, char* argv[]) {
     VideoRender render;
     render.init();
     render.setParameters(params);
+    if (left_lut && right_lut) {
+        if (!render.setTexture3D(0, left_lut)) {
+            LOGE("load left demura LUT from %s failed", left_lut);
+            return -1;
+        }
+        if (!render.setTexture3D(1, right_lut)) {
+            LOGE("load right demura LUT from %s failed", right_lut);
+            return -1;
+        }
+    }
+
     VideoCapture cap(video_path); 
     Mat frame;
     int64 n_frames = 0;

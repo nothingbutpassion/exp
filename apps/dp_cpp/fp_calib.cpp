@@ -79,7 +79,7 @@ void splitBuffers(const Mat& src, int buf_w, int prj_w, int prj_h,  Mat& left, M
     right.convertTo(right, CV_8U);
 }
 
-bool initCamera(VideoCapture& capture, int cameraIndex=1) {
+bool initCamera(VideoCapture& capture, int cameraIndex) {
     if (!capture.open(cameraIndex)) {
         LOGE("can't open camera %d", cameraIndex);
         return false;
@@ -164,7 +164,7 @@ int main(int argc, char* argv[]) {
     const char* image_path = argc > 2 ? argv[2]: nullptr;
 
     VideoCapture capture;
-    initCamera(capture);
+    initCamera(capture, Camera::index);
     if (!showCameaView(capture, Roi::calib_fp))
         return -1;
     

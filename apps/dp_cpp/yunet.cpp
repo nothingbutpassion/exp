@@ -1,12 +1,5 @@
-// yunet.cpp
-//
-// YuNet face detector implementation. cv::FaceDetectorYN returns one 15-float
-// row per face: [x, y, w, h, lm0x, lm0y, ..., lm4x, lm4y, score].
-
 #include <exception>
-
 #include <opencv2/imgproc.hpp>
-
 #include "log.h"
 #include "yunet.h"
 
@@ -70,6 +63,8 @@ std::vector<Detection> YuNet::detect(const cv::Mat& image) {
                          : 1.0f;
 
     detections.reserve(static_cast<size_t>(faces.rows));
+    // cv::FaceDetectorYN returns one 15-float
+    // row per face: [x, y, w, h, lm0x, lm0y, ..., lm4x, lm4y, score].
     for (int i = 0; i < faces.rows; ++i) {
         const float* row = faces.ptr<float>(i);
 

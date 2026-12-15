@@ -1,12 +1,6 @@
-// face_detector.cpp
-//
-// See face_detector.h for the threading model.
-
 #include <chrono>
 #include <exception>
-
 #include <opencv2/imgproc.hpp>
-
 #include "config.h"
 #include "face_detector.h"
 #include "log.h"

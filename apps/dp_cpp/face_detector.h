@@ -1,18 +1,3 @@
-// face_detector.h
-//
-// FaceDetector runs YuNet continuously on a background thread, reading frames
-// from the camera opened in init(). The thread publishes its most recent
-// result, which the owner reads with getLatestDetection()/getLatestImage().
-//
-// Usage:
-// FaceDetector detector;
-// if (!detector.init("models/face_detection_yunet_2023mar.onnx", 0,
-//                    cv::Size(640, 480), cv::Rect()))
-//     return false;
-// ...
-// const std::vector<Detection> faces = detector.getLatestDetection();
-// detector.release();
-
 #ifndef __FACE_DETECTOR_H__
 #define __FACE_DETECTOR_H__
 

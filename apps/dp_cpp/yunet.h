@@ -1,25 +1,12 @@
-// yunet.h
-//
-// YuNet face detector: thin wrapper around cv::FaceDetectorYN that turns its
-// raw Nx15 result matrix into Detection records.
-//
-// Usage:
-// YuNet yunet;
-// if (!yunet.init("models/face_detection_yunet_2023mar.onnx", cv::Size(1920, 1080)))
-//     return false;
-// const std::vector<Detection> faces = yunet.detect(frame);
-// ...
-// yunet.release();
-
 #ifndef __YUNET_H__
 #define __YUNET_H__
-
-#include <opencv2/core.hpp>
-#include <opencv2/objdetect.hpp>
 
 #include <array>
 #include <string>
 #include <vector>
+
+#include <opencv2/core.hpp>
+#include <opencv2/objdetect.hpp>
 
 struct Detection {
     cv::Rect2f box;                          // x, y, w, h in image pixels
